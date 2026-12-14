@@ -39,6 +39,8 @@ Mã sinh viên: 2A202604024
 
    Em lấy 1.8048437 USD tiền model của cả 1,000 ticket chia cho 905, được khoảng 0.0019943 USD mỗi ticket giải quyết được. So với gọi thẳng Sonnet (98.3%, khoảng 0.0081862 USD mỗi ticket), em tiết kiệm được 75.64%. Trong tổng chi phí vẫn có 0.09177 USD tiền gọi model cho 95 ticket trả lời sai. Với `human_cost_usd = 0`, em chỉ bỏ qua tiền nhân viên xử lý thêm.
 
+   ![Chi phí và tỉ lệ giải quyết ticket theo ngưỡng cascade](pareto.png)
+
 2. Khi em chạy lại trên cùng 1,000 ticket (seed 42) với `human_cost_usd = 1.5`, ngưỡng tốt nhất trong nhóm cascade chuyển từ 0.6 lên 1.0. Ở ngưỡng 0.6, riêng 95 ticket chưa giải quyết được đã tốn 142.50 USD tiền nhân viên, trong khi tiền model chỉ khoảng 1.80 USD. Chi phí mỗi ticket giải quyết được tăng lên 0.15945 USD.
 
    Ở ngưỡng 1.0, Haiku chuyển tất cả ticket lên Sonnet nhưng chỉ 17 ticket cuối cùng cần nhân viên xử lý. Chi phí còn 0.034536 USD mỗi ticket giải quyết được, vẫn cao hơn khoảng 1.20% so với 0.034127 USD khi gọi thẳng Sonnet. Nếu được chọn cả hai cách, em sẽ gọi thẳng Sonnet.
@@ -67,7 +69,22 @@ Mã sinh viên: 2A202604024
 
    Em sẽ thử yêu cầu model trả lời ngắn hơn và đặt `max_tokens` theo từng loại yêu cầu. Trước khi áp dụng, em sẽ kiểm tra bao nhiêu câu trả lời bị cắt giữa chừng và điểm đánh giá có giảm hay không.
 
-4. (tuỳ chọn)
+4. (tuỳ chọn) Em chạy `llama-server` bản b13264 trên Apple M1 Max (Metal) với Qwen2.5-0.5B-Instruct Q4_K_M, một slot, context 16,384 token, temperature 0 và tối đa 16 token đầu ra. Em thay các đoạn minh họa trong `build_prompt()` bằng nội dung chăm sóc khách hàng dài hơn. Cả hai cách sắp xếp đều dùng cùng nội dung, chỉ khác vị trí mã đơn. Theo tokenizer của model, mỗi prompt dài 7,995 token.
+
+   Với mỗi cấu hình cache, em chạy 3 vòng, mỗi vòng dùng 10 mã đơn theo thứ tự trong bài. Em đổi thứ tự thử hai cách sắp xếp giữa các vòng. Trước mỗi lượt 10 request, em khởi động lại server, chạy hai request làm nóng rồi xóa KV cache của slot.
+
+   Em tính là hit khi số token dùng lại (`cache_n`) phủ hết prefix đến breakpoint của bài, tức 7,933 token nếu đặt phần cố định trước và 7,940 token nếu đặt mã đơn trước. Em đo TTFT từ lúc gửi request đến khi nhận được phần nội dung đầu tiên qua streaming. Mỗi dòng trong bảng gồm 30 request, tính cả hit và miss.
+
+   | Phần đặt trước | Cache | Hit | Tỉ lệ token dùng lại | TTFT p50 | TTFT p95 |
+   |---|---|---:|---:|---:|---:|
+   | Prefix ổn định | Chỉ KV của slot | 27/30 (90%) | 89.4% | 34.2 ms | 1,492.6 ms |
+   | Mã đơn | Chỉ KV của slot | 0/30 (0%) | 0.1% | 1,492.9 ms | 1,502.1 ms |
+   | Prefix ổn định | Thêm 8,192 MiB RAM cache | 27/30 (90%) | 89.4% | 34.3 ms | 1,495.5 ms |
+   | Mã đơn | Thêm 8,192 MiB RAM cache | 6/30 (20%) | 20.1% | 1,500.7 ms | 1,505.9 ms |
+
+   Khi đặt phần cố định trước, từ request thứ hai của mỗi vòng, server dùng lại 7,938 token và chỉ cần xử lý 57 token. Trong các lần hit này, TTFT cao nhất là 79.53 ms. Tính cả 30 request mỗi dòng, TTFT trung vị khi đặt mã đơn trước cao gấp khoảng 44 lần. Chênh lệch ở p95 lại nhỏ vì request đầu mỗi vòng luôn miss, kể cả khi đặt phần cố định trước.
+
+   Khi đặt mã đơn trước, hai request liên tiếp chỉ chung 7 token đầu. Nếu chỉ dùng KV của một slot, đến lúc A1 và B2 lặp lại thì prompt trước đó đã bị thay thế. Cả 30 request đều miss. Khi bật thêm RAM cache, server dùng lại được 7,994 token cho 6 lần lặp, nên tỉ lệ hit đạt 20% như mô phỏng. Sáu lần hit này mất 25.17 đến 28.72 ms để nhận token đầu tiên. Các lần miss ở cả hai cấu hình đặt mã đơn trước mất khoảng 1.48 đến 1.51 giây. Em chỉ đo trên một model nhỏ chạy trên máy cá nhân nên thời gian này có thể khác khi đổi model hoặc phần cứng.
 
 ## Bài 5 · Semantic-cache trap
 
@@ -83,7 +100,20 @@ Mã sinh viên: 2A202604024
 
    Cách này dễ bỏ sót từ phủ định, ngày tháng viết bằng chữ hoặc thay đổi ý định khi mã đơn vẫn giống nhau. Em thử hai câu “Đơn #48213 có hủy được không?” và “Đơn #48213 có đổi được không?” thì cả hai đều cho ra cùng mã nên guard vẫn cho qua. Với câu hỏi về đơn hàng, em sẽ tra dữ liệu của đơn đó và chỉ dùng cache cho câu hỏi chung có đáp án cố định.
 
-4. (tuỳ chọn)
+4. (tuỳ chọn) Ở ngưỡng 0.85, khi đổi từ trigram sang `gemini-embedding-001`, em thấy số cặp near-miss bị nhận nhầm tăng từ 7/8 lên 8/8. Trong khi đó, số cặp cùng đáp án được nhận đúng cũng tăng từ 1 lên 8. Vì vậy, dù cả 8 cặp near-miss đều bị nhận nhầm, tỉ lệ hit sai trên tổng số hit vẫn giảm từ `7/8 = 87.5%` xuống `8/16 = 50%`.
+
+   Em dùng `score_pairs(load_pairs(), embed_fn=get_embedding)` trên cùng 16 cặp. Mỗi câu chỉ gọi API một lần để lấy vector 3,072 chiều. Điểm tương đồng trung bình của nhóm paraphrase tăng từ 0.747 lên 0.963, còn nhóm near-miss tăng từ 0.898 lên 0.908. Mỗi ô trong bảng ghi số hit đúng và số hit sai, theo thứ tự đó.
+
+   | Ngưỡng | Trigram (đúng/sai) | Gemini (đúng/sai) | Gemini + guard (đúng/sai) |
+   |---:|---:|---:|---:|
+   | 0.80 | 3/8 | 8/8 | 8/0 |
+   | 0.85 | 1/7 | 8/8 | 8/0 |
+   | 0.90 | 1/6 | 8/5 | 8/0 |
+   | 0.95 | 0/0 | 5/0 | 5/0 |
+
+   Ví dụ, hai yêu cầu hủy đơn `#55501` và `#55510` có điểm trigram 0.826 nên không đạt ngưỡng 0.85. Với Gemini, điểm của cặp này cao hơn cả cặp paraphrase có điểm thấp nhất (0.9296). Khi làm tròn đến 4 chữ số thập phân, điểm hiện là 0.9500. Chương trình so sánh bằng giá trị gốc thấp hơn 0.95 nên cặp này bị nhận nhầm ở ngưỡng 0.85 nhưng trượt ở ngưỡng 0.95.
+
+   Kết quả thay đổi theo ngưỡng. Ở 0.90, Gemini nhận nhầm 5 cặp, ít hơn trigram 1 cặp. Ở 0.95, cả hai đều không có hit sai, nhưng Gemini giữ được 5/8 paraphrase còn trigram không có hit nào. Trên tập này, em chọn dùng thêm `entity_guard` vì ở cả ba ngưỡng 0.80, 0.85 và 0.90, Gemini giữ được cả 8 paraphrase và loại được cả 8 near-miss. Với 16 cặp, em chưa đủ dữ liệu để chọn ngưỡng cho production.
 
 ## Bài 6 · Log sampling
 
