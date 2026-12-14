@@ -17,6 +17,7 @@ import argparse
 import json
 import math  # noqa: F401  (dùng khi bạn điền TODO)
 import sys
+from decimal import Decimal
 
 from common.paths import data_path
 
@@ -40,8 +41,13 @@ def percentile(values, p):
 
     values rỗng hoặc p ngoài khoảng (0, 100] -> raise ValueError.
     """
-    # TODO 1
-    raise NotImplementedError("TODO 1: percentile")
+    if not values:
+        raise ValueError("percentile() requires at least one value")
+    if not 0 < p <= 100:
+        raise ValueError(f"p must be in (0, 100], got {p!r}")
+    ordered = sorted(values)
+    k = max(1, math.ceil(p * len(ordered) / 100))
+    return ordered[k - 1]
 
 
 def validate_cut(baseline, candidate, slo):
@@ -55,8 +61,21 @@ def validate_cut(baseline, candidate, slo):
 
     passed = True khi reasons rỗng.
     """
-    # TODO 2
-    raise NotImplementedError("TODO 2: validate_cut")
+    reasons = []
+    if candidate["eval_score"] < slo["min_eval_score"]:
+        reasons.append("eval_below_min")
+    # So sánh theo giá trị thập phân của từng input (Decimal(str(x)), trừ SAU khi chuyển đổi)
+    # để tránh sai số nhị phân của float (0.92 - 0.90 = 0.020000000000000018) mà không nới ngưỡng.
+    eval_drop = Decimal(str(baseline["eval_score"])) - Decimal(str(candidate["eval_score"]))
+    if eval_drop > Decimal(str(slo["max_eval_drop"])):
+        reasons.append("eval_regression")
+    if percentile(candidate["latency_ms"], 95) > slo["p95_latency_ms"]:
+        reasons.append("latency_p95")
+    if percentile(candidate["ttft_ms"], 95) > slo["p95_ttft_ms"]:
+        reasons.append("ttft_p95")
+    if candidate["cost_per_resolved"] >= baseline["cost_per_resolved"]:
+        reasons.append("no_savings")
+    return not reasons, reasons
 
 
 def main(argv=None) -> int:
